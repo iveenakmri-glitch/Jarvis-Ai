@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Jarvis assistant</title>
+<meta name="claude:search" content="A Jarvis-style personal AI assistant. Tap once, then talk hands-free and hear the reply. A calm chat screen with a moving voice line.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef3f2;--ink:#10292c;--card:#fff;--line:#c5d5d3;--brass:#8a5f0a;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0d2326;--ink:#e6f0ee;--card:#163337;--line:#2d5055;--brass:#e8b859}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0d2326;--ink:#e6f0ee;--card:#163337;--line:#2d5055;--brass:#e8b859}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Bricolage Grotesque",system-ui,sans-serif}
+main{max-width:680px;height:100%;margin:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+header{display:flex;justify-content:space-between;align-items:center}
+h1{margin:0;font-size:2rem}
+canvas{width:100%;height:64px;flex:none}
+#log{flex:1;overflow:auto;display:flex;flex-direction:column;gap:12px}
+.msg{white-space:pre-wrap;overflow-wrap:anywhere;max-width:90%}
+.me{align-self:flex-end;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px 14px}
+.bot{border-left:3px solid var(--brass);padding-left:12px}
+button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;cursor:pointer}
+button:focus-visible{outline:2px solid var(--brass)}
+#talk{background:var(--brass);color:var(--bg);font-size:1.25rem;padding:18px}
+#status{margin:0;min-height:1.5em;font-size:.9rem}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Jarvis</h1></header>
+<canvas id="wave" aria-hidden="true"></canvas>
+<div id="log" aria-live="polite"><div class="msg bot">नमस्ते! Start talking दबाइए और बोलिए।</div></div>
+<p id="status"></p>
+<button id="lang">Language: हिन्दी</button>
+<button id="talk">Start talking</button>
+<button id="key">Change API key</button>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const history=[];
+let lang="hi-IN",rec=null,busy=false,on=false,energy=0.1;
+const rules="You are Jarvis, a polite, sharp, slightly witty personal assistant. Reply in Hindi (Devanagari script) when the user speaks Hindi and in English when the user speaks English. Reply briefly, in plain text without markdown. You can only chat: you cannot control devices, send messages, set alarms or see live data. Say so if asked. Current date and time: ";
+
+function add(cls,text){
+  const d=document.createElement("div");
+  d.className="msg "+cls;d.textContent=text;
+  $("log").appendChild(d);$("log").scrollTop=$("log").scrollHeight;
+  return d;
+}
+const note=t=>$("status").textContent=t;
+function say(text){
+  return new Promise(done=>{
+    if(!window.speechSynthesis){done();return}
+    speechSynthesis.cancel();
+    const u=new SpeechSynthesisUtterance(text);
+    u.lang=/[\u0900-\u097F]/.test(text)?"hi-IN":"en-IN";
+    u.onboundary=()=>energy=1;
+    const t=setTimeout(done,3000+text.length*120);
+    u.onend=u.onerror=()=>{clearTimeout(t);done()};
+    speechSynthesis.speak(u);
+  });
+}
+async function ask(text){
+  busy=true;note("सोच रहा हूँ…");
+  add("me",text);const out=add("bot","…");
+  history.push({role:"user",content:text});
+  try{
+    const messages=[{role:"system",content:rules+new Date().toString()},...history.slice(-11)];
+    let reply,error;
+    for(const model of ["openai/gpt-oss-20b","openai/gpt-oss-120b"]){
+      const stopper=new AbortController(),timer=setTimeout(()=>stopper.abort(),20000);
+      try{
+        const res=await fetch("https://api.groq.com/openai/v1/chat/completions",{
+          method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+getKey()},
+          body:JSON.stringify({model,messages,reasoning_effort:"low"}),signal:stopper.signal
+        });
+        const json=await res.json();
+        if(!res.ok)throw new Error(json.error?.message||res.status);
+        reply=json.choices[0].message.content;
+        if(reply)break;
+      }catch(e){error=e}
+      finally{clearTimeout(timer)}
+    }
+    if(!reply)throw error||new Error("Empty reply. Please try again.");
+    out.textContent=reply;history.push({role:"assistant",content:reply});
+    $("log").scrollTop=$("log").scrollHeight;
+    note("बोल रहा हूँ…");await say(reply);
+  }catch(e){
+    history.pop();out.textContent="No reply: "+e.message;
+  }
+  busy=false;
+  if(on)listen();else note("");
+}
+function getKey(){try{return localStorage.getItem("groqkey")||""}catch(e){return window.groqkey||""}}
+function setKey(){
+  const k=(prompt("Paste your Groq API key. It is saved only in this browser.")||"").trim();
+  if(k){window.groqkey=k;try{localStorage.setItem("groqkey",k)}catch(e){}}
+}
+function stop(msg){on=false;$("talk").textContent="Start talking";note(msg||"");if(rec)rec.abort();if(window.speechSynthesis)speechSynthesis.cancel()}
+function listen(){
+  if(!on||busy)return;
+  let said="",r=new SR();rec=r;
+  r.lang=lang;
+  r.onresult=e=>{said=e.results[0][0].transcript;energy=1};
+  r.onerror=e=>{if(["not-allowed","audio-capture","service-not-allowed","network"].includes(e.error))stop("Mic problem: "+e.error+". Allow the microphone and check your internet.")};
+  r.onend=()=>{if(!on||busy||rec!==r)return;if(said)ask(said);else setTimeout(listen,400)};
+  note("सुन रहा हूँ…");r.start();
+}
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+$("key").onclick=setKey;
+$("lang").onclick=()=>{
+  lang=lang==="hi-IN"?"en-IN":"hi-IN";
+  $("lang").textContent="Language: "+(lang==="hi-IN"?"हिन्दी":"English");
+  if(on&&!busy&&rec){const old=rec;rec=null;old.abort();listen()}
+};
+$("talk").onclick=()=>{
+  if(on){stop();return}
+  if(!SR){note("Voice input needs the Chrome browser.");return}
+  if(!getKey())setKey();
+  if(!getKey())return;
+  on=true;$("talk").textContent="Stop";
+  if(window.speechSynthesis)speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+  if(!busy)listen();
+};
+const c=$("wave"),g=c.getContext("2d"),still=matchMedia("(prefers-reduced-motion:reduce)").matches;
+function draw(t){
+  c.width=c.clientWidth;c.height=64;
+  g.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue("--brass");
+  g.lineWidth=2;g.beginPath();
+  for(let x=0;x<=c.width;x+=3){
+    const env=Math.sin(Math.PI*x/c.width);
+    g.lineTo(x,32+Math.sin(x/22-t/180)*Math.sin(x/57+t/410)*28*env*(still?.2:energy));
+  }
+  g.stroke();
+  energy=Math.max(.12,energy*.97);
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
